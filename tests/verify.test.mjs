@@ -54,6 +54,73 @@ test('preserves a failing exit code and the full large log with a bounded summar
   assert.equal(readFileSync(logPath, 'utf8'), 'x'.repeat(2 ** 22) + 'failure\n')
 })
 
+test('successful verification waits for brief cleanup after wrapper exit', t => {
+  const { cwd, run } = setup(t)
+  const { status, result } = run('sh', '-c', '(sleep 0.3 && echo done > cleanup) & exit 0')
+  assert.equal(status, 0, JSON.stringify(result))
+  assert.equal(readFileSync(join(cwd, 'cleanup'), 'utf8'), 'done\n')
+})
+
+test('failed verification preserves exit code 3 after brief cleanup', t => {
+  const { status, result } = setup(t).run('sh', '-c', 'sleep 0.3 & exit 3')
+  assert.equal(status, 3, JSON.stringify(result))
+  assert.equal(result.exitCode, 3)
+})
+
+test('failed Node tests retain their counts after brief cleanup', t => {
+  const { cwd, run } = setup(t)
+  writeFileSync(join(cwd, 'sample.test.mjs'), `
+    import test from 'node:test'
+    import { spawn } from 'node:child_process'
+    test('fail', () => {
+      spawn('sleep', ['0.5'], { stdio: 'ignore' }).unref()
+      throw new Error('expected failure')
+    })
+  `)
+  const { status, result } = run(process.execPath, '--test', 'sample.test.mjs')
+  assert.equal(status, 1)
+  assert.equal(result.exitCode, 1)
+  assert.deepEqual(result.counts, { tests: 1, pass: 0, fail: 1, cancelled: 0, skipped: 0, todo: 0 })
+})
+
+for (const code of [0, 3]) test(`cancellation during verification cleanup overrides exit ${code}`, async t => {
+  const { cwd, logPath } = setup(t)
+  // In a POSIX subshell $$ still identifies the wrapper.
+  const script = `(while kill -0 $$ 2>/dev/null; do sleep 0.01; done; echo $$; exec sleep 3) & exit ${code}`
+  const worker = spawn(process.execPath, [entry, '--log', logPath, '--', 'sh', '-c', script], { cwd })
+  const done = once(worker, 'close')
+  let output = ''
+  worker.stdout.on('data', data => { output += data })
+  for (let i=0; i<150 && !statSync(logPath, { throwIfNoEntry: false })?.size; i++)
+    await new Promise(resolve => setTimeout(resolve, 10))
+  const pid = Number(readFileSync(logPath, 'utf8'))
+  assert.ok(Number.isSafeInteger(pid) && pid > 1)
+  worker.kill('SIGTERM')
+  const [status] = await done
+  assert.equal(status, 143)
+  assert.equal(JSON.parse(output).signal, 'SIGTERM')
+  assert.throws(() => process.kill(-pid, 0), { code: 'ESRCH' })
+})
+
+test('verification fails when a descendant outlives the cleanup grace', t => {
+  const { status, result } = setup(t).run('sh', '-c', 'sleep 3 & exit 0')
+  assert.equal(status, 1)
+  assert.equal(result.error, 'OUTLIVED_WRAPPER')
+})
+
+test('reads Node spec counts before long failure details', t => {
+  const { cwd, run } = setup(t)
+  writeFileSync(join(cwd, 'sample.test.mjs'), `
+    import test from 'node:test'
+    test('pass', () => {})
+    test('fail', () => { throw new Error('x'.repeat(12000)) })
+  `)
+  const { status, result } = run(process.execPath, '--test', '--test-reporter=spec', 'sample.test.mjs')
+  assert.equal(status, 1)
+  assert.equal(result.exitCode, 1)
+  assert.deepEqual(result.counts, { tests: 2, pass: 1, fail: 1, cancelled: 0, skipped: 0, todo: 0 })
+})
+
 test('reports consistent Node test counts even when a test fails', t => {
   const { cwd, run } = setup(t)
   writeFileSync(join(cwd, 'sample.test.mjs'), `

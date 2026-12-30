@@ -39,6 +39,56 @@ function fixture(t, script) {
   return {run,start,file,calls,marker:file('.review-active.json')}
 }
 
+const success = `echo '{"is_error":false,"structured_output":{"coverage":[{"id":"A","status":"covered","evidence":"tested"}],"findings":[],"questions":[]}}'`
+
+test('successful review waits for brief cleanup after pipes close without fallback', t => {
+  const {run,file,calls,marker} = fixture(t,success+'\n(sleep 0.3 && echo done > cleanup) </dev/null >/dev/null 2>&1 &\nexit 0')
+  const child = run()
+  assert.equal(child.status,0,child.stdout + child.stderr)
+  assert.equal(calls().length,1)
+  assert.equal(readFileSync(file('cleanup'),'utf8'),'done\n')
+  assert.equal(JSON.parse(readFileSync(file('report'))).report.coverage[0].id,'A')
+  assert.ok(!existsSync(marker))
+})
+
+test('review cleanup grace starts at wrapper exit even if descendants hold pipes open', t => {
+  const {run,calls} = fixture(t,success+'\nsleep 3 &\nexit 0')
+  const child = run()
+  assert.equal(child.status,2,child.stdout + child.stderr)
+  assert.match(JSON.parse(child.stdout).attempts[0].error,/outlived CLI/)
+  assert.throws(()=>process.kill(-Number(calls()[0]),0),{code:'ESRCH'})
+})
+
+test('failed review retains HTTP 429 when a descendant holds the pipes', t => {
+  const {run,calls} = fixture(t,`echo '{"api_error_status":429}'
+    sleep 0.3 &
+    exit 1`)
+  const child = run()
+  assert.equal(child.status,2,child.stderr)
+  const result = JSON.parse(child.stdout)
+  assert.match(result.attempts[0].error,/HTTP 429/)
+  assert.equal(result.report,null)
+  assert.deepEqual(calls().slice(1),['fallback'])
+})
+
+test('cancellation during review cleanup discards the report without fallback', async t => {
+  const {start,marker,file,calls} = fixture(t,success+'\nsleep 3 </dev/null >/dev/null 2>&1 &\nexit 0')
+  const {adapter,done,pid} = await start()
+  // The wrapper must be gone while its process group still exists.
+  for (let i=0; i<50; i++) {
+    try { process.kill(pid,0) }
+    catch (error) { if (error.code === 'ESRCH') break; throw error }
+    await wait(10)
+  }
+  assert.throws(()=>process.kill(pid,0),{code:'ESRCH'})
+  process.kill(-pid,0)
+  adapter.kill('SIGTERM')
+  assert.equal(await done,2)
+  assert.throws(()=>process.kill(-pid,0),{code:'ESRCH'})
+  assert.deepEqual(calls(),[String(pid)])
+  for (const path of [marker,file('report')]) assert.ok(!existsSync(path))
+})
+
 test('adapter SIGKILL leaves private process identities and blocks a resumed run even with a fresh filename',async t => {
   const {start,marker,file,run,calls} = fixture(t,'exec sleep 10')
   const {adapter,done,pid} = await start()

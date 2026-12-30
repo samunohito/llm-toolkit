@@ -1,3 +1,4 @@
+import { isUtf8 } from 'node:buffer'
 import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { closeSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
@@ -143,7 +144,11 @@ if (import.meta.main ?? (process.argv[1] && import.meta.filename === realpathSyn
     const patch = values['patch-file']?.[0]
     const path = values['report-file']?.[0]
     const request = JSON.parse(readFileSync(0,'utf8'))
-    if (patch !== undefined) request.patch = readFileSync(patch,'utf8')
+    if (patch !== undefined) {
+      const bytes = readFileSync(patch)
+      if (!isUtf8(bytes)) throw Error('Patch file must be valid UTF-8')
+      request.patch = bytes.toString('utf8')
+    }
     if (request?.flow && path === undefined) throw Error('Workflow requires --report-file')
     const result = path === undefined ? await review(request) : await reviewToFile(request,path)
     console.log(JSON.stringify(result,null,2))

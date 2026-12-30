@@ -274,6 +274,19 @@ function round(t, response=modern, changes={}) {
   return {cwd,env,child,read}
 }
 
+test('non-UTF-8 patch files stop before review with an encoding error',t=>{
+  const {cwd,env}=setup(t)
+  const bytes=Buffer.from([0x2b,0x82,0xa0,0x0a])
+  writeFileSync(join(cwd,'bad.patch'),bytes)
+  const data={...request,patch:undefined,difficulty:'low',flow,original:'Respect limits.',edited:false,
+    digest:createHash('sha256').update(bytes).digest('hex')}
+  const child=spawnSync(process.execPath,[entry,'--patch-file','bad.patch','--report-file','report.json'],
+    {cwd,env,input:JSON.stringify(data),encoding:'utf8'})
+  assert.equal(child.status,1)
+  assert.match(child.stderr,/UTF-8/)
+  for (const file of ['calls','report.json']) assert.equal(statSync(join(cwd,file),{throwIfNoEntry:false}),undefined)
+})
+
 test('normalized coverage reaches the private resolver, only the parent receives candidacy',t=>{
   const {cwd,env,child,read}=round(t)
   assert.equal(child.status,0,child.stderr)

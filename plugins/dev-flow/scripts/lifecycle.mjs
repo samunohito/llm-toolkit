@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process'
 import { closeSync, ftruncateSync, openSync, rmSync, writeSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { setTimeout as wait } from 'node:timers/promises'
 
 // All rounds of one run share a private directory. Even a partial marker
 // (e.g. SIGKILL during launch) blocks resumption until manually reconciled.
@@ -32,6 +33,15 @@ export function groupGone(pid) {
   try { process.kill(-pid,0) }
   catch (error) { return error.code === 'ESRCH' }
   return false
+}
+
+export async function waitForGroup(pid, interrupted = () => false) {
+  const deadline = performance.now() + 1000
+  while (!groupGone(pid)) {
+    if (interrupted() || performance.now() >= deadline) return false
+    await wait(25)
+  }
+  return true
 }
 
 export function runReviewer(company,args,{cwd,env,input,timeout,reservation}) {
@@ -81,10 +91,18 @@ export function runReviewer(company,args,{cwd,env,input,timeout,reservation}) {
       stderr = (stderr + chunk).slice(-8192)
     })
     child.on('error', error => stop(error.code || 'Failed to launch CLI'))
+    // A descendant may keep the pipes open, so start the grace period at exit.
+    child.once('exit', async code => {
+      if (failure || groupGone(child.pid)) return
+      // Stop descendants immediately but let invoke classify the CLI's own failure.
+      if (code !== 0) return stop()
+      if (await waitForGroup(child.pid, () => failure || finished)) {
+        if (closed) finish(true)
+      } else stop('Reviewer group outlived CLI')
+    })
     child.once('close', (code,signal) => {
       closed = {code,signal}
       if (groupGone(child.pid)) finish(true)
-      else stop('Reviewer group outlived CLI')
     })
     child.stdin.on('error', error => { if (error.code !== 'EPIPE') stop(error.code) })
     if (!child.pid) return

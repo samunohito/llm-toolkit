@@ -1,20 +1,25 @@
-import { groupGone } from './lifecycle.mjs'
-import { setTimeout as wait } from 'node:timers/promises'
+import { groupGone, waitForGroup } from './lifecycle.mjs'
 import { spawn } from 'node:child_process'
 import { open } from 'node:fs/promises'
 import { constants } from 'node:os'
 import { basename, resolve } from 'node:path'
 
-async function testCounts(log) {
-  const { size } = await log.stat()
-  const length = Math.min(size, 4096)
-  const tail = Buffer.alloc(length)
-  await log.read(tail, 0, length, size - length)
-  const lines = tail.toString().replace(/\x1b\[[0-9;]*m/g, '').trimEnd().split(/\r?\n/)
-  const fields = ['tests', 'suites', 'pass', 'fail', 'cancelled', 'skipped', 'todo', 'duration_ms']
-  const summary = lines.slice(-fields.length)
-  if (summary.length !== fields.length) return null
+const fields = ['tests', 'suites', 'pass', 'fail', 'cancelled', 'skipped', 'todo', 'duration_ms']
 
+async function testCounts(log) {
+  // The spec reporter writes failure details after its summary.
+  let counts = null, summary = []
+  for await (const line of log.readLines({ start: 0, autoClose: false })) {
+    const text = line.replace(/\x1b\[[0-9;]*m/g, '').trimEnd()
+    if (/^(#|ℹ) tests /.test(text)) summary = [text]
+    else if (summary.length && summary.length < fields.length) summary.push(text)
+    else continue
+    if (summary.length === fields.length) counts = parseSummary(summary) ?? counts
+  }
+  return counts
+}
+
+function parseSummary(summary) {
   const prefix = summary[0].startsWith('# ') ? '# ' : 'ℹ '
   const counts = {}
   for (const [index, field] of fields.entries()) {
@@ -56,10 +61,12 @@ async function run(command, args, log) {
       child.once('error', reject)
       child.once('close', (code, signal) => resolve([code, signal]))
     })
-    if (!groupGone(child.pid)) {
+    const stopped = exitCode !== null && !cancelled
+      ? await waitForGroup(child.pid, () => cancelled)
+      : groupGone(child.pid)
+    if (!stopped) {
       signalGroup('SIGKILL')
-      for (let i=0; i<40 && !groupGone(child.pid); i++) await wait(25)
-      if (!groupGone(child.pid)) throw Object.assign(new Error(), {code:'STOP_UNCONFIRMED'})
+      if (!await waitForGroup(child.pid)) throw Object.assign(new Error(), {code:'STOP_UNCONFIRMED'})
       if (!cancelled) throw Object.assign(new Error(), {code:'OUTLIVED_WRAPPER'})
     }
     if (cancelled) return { exitCode: null, signal: cancelled }
