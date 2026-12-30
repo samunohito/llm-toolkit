@@ -1,6 +1,7 @@
 import { spawn, execFileSync } from 'node:child_process'
-import { readFileSync, realpathSync } from 'node:fs'
+import { closeSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
+import { parseArgs } from 'node:util'
 import { loadSettings, select } from './models.mjs'
 
 const schemaPath = fileURLToPath(new URL('../references/review.schema.json', import.meta.url))
@@ -131,15 +132,36 @@ export async function review(request, {cwd=process.cwd(),env=process.env,timeout
   return {attempts,report:null}
 }
 
+async function reviewToFile(request, path) {
+  // Reserve before incurring any CLI usage. Only the resolver needs the full text.
+  const fd = openSync(path,'wx',0o600)
+  let saved = false
+  try {
+    const result = await review(request)
+    if (!result.report) return result
+    writeFileSync(fd, JSON.stringify(result,null,2))
+    saved = true
+    const {attempts,gaps,report} = result
+    return {attempts,gaps,findings:report.findings.length,questions:report.questions.length}
+  } finally {
+    closeSync(fd)
+    if (!saved) rmSync(path,{force:true})
+  }
+}
+
 if (import.meta.main ?? (process.argv[1] && import.meta.filename === realpathSync(process.argv[1]))) {
   try {
+    const fileOption = {type:'string',multiple:true}
+    const {values} = parseArgs({options:{'patch-file':fileOption,'report-file':fileOption}})
+    for (const [name,paths] of Object.entries(values))
+      if (paths.length > 1) throw Error('Duplicate option: --' + name)
+    const patch = values['patch-file']?.[0]
+    const path = values['report-file']?.[0]
     const request = JSON.parse(readFileSync(0,'utf8'))
-    if (process.argv.length === 4 && process.argv[2] === '--patch-file')
-      request.patch = readFileSync(process.argv[3],'utf8')
-    else if (process.argv.length !== 2) throw Error('Usage: review.mjs [--patch-file FILE] < request.json')
-    const result = await review(request)
+    if (patch !== undefined) request.patch = readFileSync(patch,'utf8')
+    const result = path === undefined ? await review(request) : await reviewToFile(request,path)
     console.log(JSON.stringify(result,null,2))
-    if (!result.report) process.exitCode = 2
+    if (result.report === null) process.exitCode = 2
   } catch (error) {
     console.error(error instanceof SyntaxError ? 'Invalid JSON in input or settings' : error.message)
     process.exitCode = 1

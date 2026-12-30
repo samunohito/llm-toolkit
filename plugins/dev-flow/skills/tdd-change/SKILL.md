@@ -13,4 +13,6 @@ Read [host execution](../../references/execution.md) for applicable skills and r
 4. Refactor only with passing tests. Remove unnecessary code where the contract is preserved. Repeat for the next check. Run the relevant suite, lint or build and inspect the final delta.
 5. For documentation, pure refactors already protected by tests, or changes without a meaningful failing test, explain why and record actual alternative checks. Report blocked verification honestly.
 
-Return changed paths, check IDs with test locations, inputs and assertions, commands, observed red/green results or exceptions, and outstanding issues. Preserve existing edits. Do not commit, invoke a reviewer or start another workflow.
+If assigned a patch destination, prepare and inspect the complete patch using [handoff](../../references/handoff.md) after verification. Report the check result without disclosing sensitive content. This is a local check only.
+
+Return a short summary of changed paths, check IDs with test locations and assertions, commands, observed red/green outcomes or exceptions, and blockers. Keep raw logs and diffs out of the reply. Save any detailed evidence only in the designated private evidence directory and return its path. If needed but unavailable, report the blocker. Preserve existing edits. Do not commit, invoke a reviewer or start another workflow.

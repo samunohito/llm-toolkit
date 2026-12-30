@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { tmpdir } from 'node:os'
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync, symlinkSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync, symlinkSync, statSync } from 'node:fs'
 import { execFileSync, spawnSync, spawn } from 'node:child_process'
 import { review } from '../plugins/dev-flow/scripts/review.mjs'
 
@@ -101,6 +101,60 @@ test('same-company selection never contacts another provider',t => {
   const {calls,result} = setup(t).run({...request,reviewer:'same'})
   assert.deepEqual(calls.map(c=>c.provider),['codex'])
   assert.equal(result.attempts.length,1)
+})
+
+test('coordinator receives counts and gaps while the resolver can read the private report', t => {
+  const full = {...report, questions:['private question'], findings:[
+    {location:'list:3',basis:'R2',condition:'overflow',impact:'private finding'}
+  ]}
+  const {cwd,env} = setup(t,{claude:'exit',codex:full})
+  const file = join(cwd,'resolution input.json')
+  writeFileSync(join(cwd,'patch file'),request.patch)
+  const child = spawnSync(process.execPath,[entry,'--patch-file','patch file','--report-file',file],
+    {cwd,env,input:JSON.stringify({...request,patch:undefined}),encoding:'utf8'})
+  assert.equal(child.status,0,child.stderr)
+  const saved = JSON.parse(readFileSync(file))
+  assert.deepEqual(saved.report,full)
+  assert.equal(saved.attempts.length,2)
+  assert.deepEqual(JSON.parse(child.stdout),{attempts:saved.attempts,gaps:['R2'],findings:1,questions:1})
+  assert.equal(statSync(file).mode & 0o077,0)
+})
+
+for (const flag of ['--patch-file','--report-file']) test(flag + ' rejects duplicate paths before review', t => {
+  const {cwd,env} = setup(t)
+  if (flag === '--patch-file') {
+    writeFileSync(join(cwd,'first'),'first change')
+    writeFileSync(join(cwd,'second'),'second change')
+  }
+  const child = spawnSync(process.execPath,[entry,flag,'first',flag+'=second'],
+    {cwd,env,input:JSON.stringify(request),encoding:'utf8'})
+  assert.equal(child.status,1)
+  assert.match(child.stderr,new RegExp('Duplicate option: ' + flag))
+  assert.throws(()=>statSync(join(cwd,'calls')),{code:'ENOENT'})
+  if (flag === '--report-file') {
+    for (const file of ['first','second'])
+      assert.throws(()=>statSync(join(cwd,file)),{code:'ENOENT'})
+  }
+})
+
+test('private report handoff refuses reused paths before contacting a reviewer',t => {
+  const {cwd,env} = setup(t)
+  writeFileSync(join(cwd,'existing'),'original')
+  const child = spawnSync(process.execPath,[entry,'--report-file','existing'],
+    {cwd,env,input:JSON.stringify(request),encoding:'utf8'})
+  assert.equal(child.status,1)
+  assert.match(child.stderr,/EEXIST/)
+  assert.equal(readFileSync(join(cwd,'existing'),'utf8'),'original')
+  assert.throws(()=>statSync(join(cwd,'calls')),{code:'ENOENT'})
+})
+
+test('no private report survives two failed attempts', t => {
+  const {cwd,env} = setup(t,{claude:'broken',codex:'exit'})
+  const child = spawnSync(process.execPath,[entry,'--report-file','empty'],
+    {cwd,env,input:JSON.stringify(request),encoding:'utf8'})
+  assert.equal(child.status,2)
+  assert.equal(JSON.parse(child.stdout).report,null)
+  assert.throws(()=>statSync(join(cwd,'empty')),{code:'ENOENT'})
 })
 
 for (const [name,bad] of Object.entries({

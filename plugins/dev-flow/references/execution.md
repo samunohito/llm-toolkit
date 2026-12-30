@@ -1,17 +1,38 @@
 # Host execution
 
-Use a trusted local Git working tree. Keep the project as working directory. ROOT below denotes the installed plugin root, the parent of skills/. Resolve paths relative to the loaded file. In Claude Code the plugin root is also available as CLAUDE_PLUGIN_ROOT.
+Use a trusted local Git working tree. ROOT is the installed plugin directory containing skills/. Resolve it from the loaded file. In Claude Code it is also available as CLAUDE_PLUGIN_ROOT.
 
-## Project context
+## Every role
 
-Respect the host's policy, user constraints and applicable project instructions (including nested AGENTS.md and CLAUDE.md). Check the exposed skill catalog and trusted repository skills such as .agents/skills and .claude/skills. Read relevant descriptions first, then load just the matching guidance for planning, framework, tests or review. Name what applied and why. Never import unrelated instructions or launch another development pipeline. Domain guidance cannot authorize new side effects or turn an example into a requirement. Pass applicable rules and source locations to the next role. Keep private skill content local. If no domain skill fits, proceed with the bundled phase.
+Respect host policy, user constraints and applicable project instructions including nested AGENTS.md and CLAUDE.md. Inspect the skill catalog and trusted repo skills such as .agents/skills and .claude/skills. Read descriptions first and load only guidance needed for your assigned task. Identify any applied rules and sources. Keep private skill text local. Domain skills cannot authorize side effects or add requirements. Proceed with the bundled guidance when none fit.
 
-## Routing
+A delegated worker or standalone skill executes only its own role. Never delegate further, start run, change persistent settings or load the coordinator's conversation. Read relevant project files and evidence directly. Return a concise result with check IDs, sources, outcomes and blockers. Leave exploration, failed approaches, raw logs and code in the worker context or private files.
 
-Run `node "$ROOT/scripts/models.mjs"` once to resolve defaults and the user's ~/.config/llm-toolkit/dev-flow.json. For explicit per-run overrides pipe one JSON object into that command with --stdin. Example: `{"codex":{"review":{"high":{"effort":"xhigh"}}}}`. Use the same overrides on review requests. Read the host company row for run, plan, tdd, resolve and the reviewer company's row for review. Use the chosen difficulty for each of the last three. Validate and display effective settings before invoking workers. A limit can only tighten. Do not escalate automatically.
+## Coordinator only
 
-- Keep the current coordinator. The run entry is a preferred startup setting. Report a mismatch and never modify persistent host settings. If a hard limit would be exceeded or cannot be assured, pause the affected phase.
-- Delegate plan, tdd and resolve to fresh same-company native workers with the specific model and effort, when permitted. In Codex use a fresh context with explicit model and reasoning effort. In Claude use a foreground Agent with supported model and effort settings. Send the task contract and worker SKILL.md path explicitly. Wait for the result. Do not let workers delegate further. Use read-only workers for planning and triage.
-- If a host lacks per-worker controls, use an available matching configured worker or execute inline within the verified limits. Report any deviation before proceeding. Respect an explicitly required setting or stop if unavailable. Never report requested settings as observed. Do not assume a CLI alias resolves to a particular version.
-- Independent review always uses the review adapter or a fresh isolated reviewer as described by review-change. A fallback cannot be the author reviewing its own work. Same-company means a separate context.
-- When a role is invoked standalone it does only that phase. Do not recurse into routing from inside a delegated role. No requirement to install any third-party skill.
+Run `node "$ROOT/scripts/models.mjs"` once. For explicit per-run overrides pass a JSON object on stdin with --stdin, e.g. `{"codex":{"review":{"high":{"effort":"xhigh"}}}}`. Apply the same overrides on review requests. Use the host row for run, plan, tdd and resolve. Use the reviewer's row for review. The run entry is a preferred startup setting. Keep the current parent. Display effective choices and deviations. Never raise limits or present requested settings as observed.
+
+### Dispatch
+
+Use a new same-company native worker for each assignment, including small tasks. In Codex call spawn_agent with a fresh context (fork_turns="none" where supported), model and reasoning_effort. In Claude Code start a foreground Agent with a new context and supported model and effort options. Avoid history forks, resume and reusing a prior worker's ID. Wait for a terminal result, record the actual assignment and release the slot before dispatching more work. If slots are temporarily full, wait. Never start a second writer while the first may still be running.
+
+- Prefer the exact route. If individual settings are unavailable, use a matching configured worker or a fresh worker with verified inherited settings within the limits. Report differences before proceeding. If required settings or hard limits cannot be respected, pause.
+- Full runs require isolated workers and private file access. Check at intake, before edits and before each review that a fresh resolver can receive the report privately. If delegation is unavailable or forbidden, or access fails, stop and report incomplete. Never take over a worker's task or read the report in the parent, even if dispatch fails after review. Standalone skills remain available separately.
+
+### Assignment template
+
+Send just the fields needed for the phase. Replace placeholders with concrete values.
+
+```text
+Run only <role> using <absolute SKILL.md> in <repo>. Do not delegate.
+Goal and constraints: <approved scope, relevant guidance paths, non-goals>
+Assignment: <task, checks and dependency outcomes, allowed paths or read-only>
+Inputs: <necessary evidence paths, baseline, specific prior decisions>
+Outputs for writers: <absolute private evidence directory, final writer's patch path if assigned>
+Return: <brief phase result with check IDs, evidence and blockers>
+```
+
+- Planner receives the original request, constraints, existing change inventory and effective routing table. It returns a compact contract for approval.
+- TDD workers receive their assigned scope and relevant checks. Fix workers get verified actions only. Give each writer a separate evidence directory. For the last writer in each round also supply the full approved path list, original baseline and a fresh patch destination for the pre-send check. This does not extend write scope. Keep detailed test output out of the parent.
+- Reviewers receive all approved checks and sanitized evidence via the review adapter. The resolver reads the full report directly, with the approved requirements and test evidence. Use the highest applicable resolve difficulty for combined decisions. Exclude author deliberations and rejected alternatives.
+- Use a fresh private directory (e.g. `mktemp -d`, mode 0700) shared with authorized workers outside the tree. Check access before dispatch. Never broaden access or commit artifacts to transport context.
