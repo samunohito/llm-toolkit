@@ -4,23 +4,25 @@ Codex CLI と Claude Code 向けのマーケットプレイスです。収録プ
 
 ## インストール
 
-Linux、macOS、WSL の Git 作業ツリーと Node.js 22 以上を使います。追加の npm パッケージは不要です。以下はこのディレクトリから実行します。使う側の CLI だけにプラグインをインストールできます。
+GitHub の非公開リポジトリ [samunohito/llm-toolkit](https://github.com/samunohito/llm-toolkit) から直接インストールします。リポジトリの読み取り権限と GitHub への SSH 接続が必要です。事前にクローンする必要はありません。
+
+Linux、macOS、WSL で Git と Node.js 22 以上を用意し、使う側の CLI のコマンドを任意のディレクトリで実行してください。追加の npm パッケージは不要です。
 
 **Codex CLI**
 
 ```bash
-codex plugin marketplace add "$PWD"
+codex plugin marketplace add git@github.com:samunohito/llm-toolkit.git
 codex plugin add dev-flow@llm-toolkit
 ```
 
 **Claude Code**
 
 ```bash
-claude plugin marketplace add "$PWD"
+claude plugin marketplace add git@github.com:samunohito/llm-toolkit.git
 claude plugin install dev-flow@llm-toolkit
 ```
 
-Git で配布するときは両方のカタログを含むディレクトリ全体をリポジトリのルートに置き、`"$PWD"` を Git URL または GitHub の `owner/llm-toolkit` に置き換えます。インストール後は対象プロジェクトで新しいセッションを開きます。読み込まれるのはインストール先のコピーです。
+インストール後は対象プロジェクトの Git 作業ツリーで新しいセッションを開きます。
 
 既定の他社レビューには、両方の CLI を PATH に置き、各 CLI で利用可能なモデルと認証状態を確認します。相手にもプラグインを入れる必要はありません。Codex では `/model` または `codex debug models`、Claude Code では `/model` が確認の目安です。CLI の対応状況はバージョンや契約により異なります。
 
