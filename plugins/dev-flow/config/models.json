@@ -1,0 +1,42 @@
+{
+  "codex": {
+    "limit": { "model": "gpt-6.3-astra", "effort": "xhigh" },
+    "run": { "model": "gpt-6.3-astra", "effort": "medium" },
+    "plan": { "model": "gpt-6.3-astra", "effort": "high" },
+    "tdd": {
+      "low": { "model": "gpt-6.2-sol", "effort": "medium" },
+      "medium": { "model": "gpt-6.2-sol", "effort": "medium" },
+      "high": { "model": "gpt-6.2-sol", "effort": "high" }
+    },
+    "review": {
+      "low": { "model": "gpt-6.3-astra", "effort": "medium" },
+      "medium": { "model": "gpt-6.3-astra", "effort": "high" },
+      "high": { "model": "gpt-6.3-astra", "effort": "high" }
+    },
+    "resolve": {
+      "low": { "model": "gpt-6.2-sol", "effort": "medium" },
+      "medium": { "model": "gpt-6.2-sol", "effort": "high" },
+      "high": { "model": "gpt-6.3-astra", "effort": "high" }
+    }
+  },
+  "claude": {
+    "limit": { "model": "claude-opus-5-6", "effort": "xhigh" },
+    "run": { "model": "claude-opus-5-6", "effort": "medium" },
+    "plan": { "model": "claude-opus-5-6", "effort": "high" },
+    "tdd": {
+      "low": { "model": "claude-sonnet-5-6", "effort": "medium" },
+      "medium": { "model": "claude-opus-5-6", "effort": "low" },
+      "high": { "model": "claude-opus-5-6", "effort": "medium" }
+    },
+    "review": {
+      "low": { "model": "claude-opus-5-6", "effort": "medium" },
+      "medium": { "model": "claude-opus-5-6", "effort": "medium" },
+      "high": { "model": "claude-opus-5-6", "effort": "high" }
+    },
+    "resolve": {
+      "low": { "model": "claude-sonnet-5-6", "effort": "medium" },
+      "medium": { "model": "claude-opus-5-6", "effort": "medium" },
+      "high": { "model": "claude-opus-5-6", "effort": "high" }
+    }
+  }
+}

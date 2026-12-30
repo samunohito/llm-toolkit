@@ -1,0 +1,20 @@
+{
+  "name": "dev-flow",
+  "version": "0.1.0",
+  "description": "Plan a change, implement it test-first, review coverage independently and resolve verified findings.",
+  "author": {
+    "name": "llm-toolkit"
+  },
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "Dev Flow",
+    "shortDescription": "Plan, implement with TDD, review and fix",
+    "developerName": "llm-toolkit",
+    "category": "Developer Tools",
+    "capabilities": [
+      "Interactive",
+      "Read",
+      "Write"
+    ]
+  }
+}
