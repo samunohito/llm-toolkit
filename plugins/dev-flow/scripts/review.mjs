@@ -1,7 +1,11 @@
-import { spawn, execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { execFileSync } from 'node:child_process'
 import { closeSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
+import { normalizeReport } from './normalize.mjs'
+import { assess, validateFlow } from './workflow.mjs'
+import { reserveRun, runReviewer } from './lifecycle.mjs'
 import { loadSettings, select } from './models.mjs'
 
 const schemaPath = fileURLToPath(new URL('../references/review.schema.json', import.meta.url))
@@ -9,14 +13,6 @@ const schema = JSON.parse(readFileSync(schemaPath))
 const instructions = readFileSync(new URL('../references/reviewer.md', import.meta.url),'utf8')
 const nonempty = value => typeof value === 'string' && value.trim().length > 0
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value)
-
-// Only the three node types used in the bundled closed schema are supported.
-function matches(value, rule) {
-  if (rule.type === 'string') return nonempty(value) && (!rule.enum || rule.enum.includes(value))
-  if (rule.type === 'array') return Array.isArray(value) && value.every(item => matches(item,rule.items))
-  return rule.type === 'object' && object(value) && Object.keys(value).length === rule.required.length &&
-    rule.required.every(key => Object.hasOwn(value,key) && matches(value[key],rule.properties[key]))
-}
 
 function args(company, {model,effort}) {
   if (company === 'claude') {
@@ -35,94 +31,73 @@ function httpError(stdout) {
   return status && 'HTTP ' + status
 }
 
-function decode(company, stdout, ids) {
-  let value
+function decode(company, stdout, ids, legacy) {
+  let value, costUSD = null
   try { value = JSON.parse(stdout) } catch { throw Error('Invalid JSON') }
   if (company === 'claude') {
     if (value?.is_error !== false || (value.subtype && value.subtype !== 'success'))
       throw Error(httpError(stdout) ?? 'Claude did not return a successful result')
+    if (Number.isFinite(value.total_cost_usd) && value.total_cost_usd >= 0)
+      costUSD = value.total_cost_usd
     value = value.structured_output
   }
-  if (!matches(value,schema)) throw Error('Invalid review result')
-  if (value.coverage.length !== ids.length || value.coverage.some((row,i) => row.id !== ids[i]))
-    throw Error('Coverage IDs do not match the plan in order')
-  return value
+  return {...normalizeReport(value,ids,{legacy}),costUSD}
 }
 
-// CLI launchers can be wrappers. Bound the entire process group, including
-// the native client, before starting a fallback.
-function invoke(company, requested, {cwd,env,input,timeout}) {
-  return new Promise((resolve,reject) => {
-    const child = spawn(company,args(company,requested),{cwd,env,detached:true})
-    let stdout = '', stderr = '', failure, cancelled
-    function stop(reason) {
-      if (failure || !child.pid) return
-      failure = reason
-      try { process.kill(-child.pid,'SIGKILL') }
-      catch (error) {
-        if (error.code !== 'ESRCH') cancelled = 'Cannot stop reviewer group'
-      }
-    }
-    const signals = ['SIGINT','SIGTERM','SIGHUP']
-    function cancel() {
-      cancelled = 'Review cancelled'
-      stop(cancelled)
-    }
-    for (const signal of signals) process.on(signal,cancel)
-    const timer = setTimeout(() => stop('ETIMEDOUT'),timeout)
-    child.stdout.setEncoding('utf8').on('data', chunk => {
-      if (stdout.length + chunk.length > 8*1024*1024) stop('Output too large')
-      else stdout += chunk
-    })
-    child.stderr.setEncoding('utf8').on('data', chunk => {
-      stderr = (stderr + chunk).slice(-8192)
-    })
-    child.on('error', error => { failure = error.code || 'Failed to launch CLI' })
-    child.on('close', (code,signal) => {
-      clearTimeout(timer)
-      for (const signal of signals) process.off(signal,cancel)
-      if (cancelled) return reject(new DOMException(cancelled,'AbortError'))
-      if (failure) return reject(Error(failure))
-      if (code !== 0) {
-        const category = /model_not_found|rate_limit_exceeded|authentication_error|invalid_api_key|unknown option|not logged in/i.exec(stderr + stdout)?.[0]
-        return reject(Error('CLI failed: ' + (httpError(stdout) ?? category ?? signal ?? code)))
-      }
-      resolve(stdout)
-    })
-    child.stdin.on('error', error => { if (error.code !== 'EPIPE') stop(error.code) })
-    child.stdin.end(input)
-  })
+async function invoke(company,requested,options) {
+  const {stdout,stderr,code,signal} = await runReviewer(company,args(company,requested),options)
+  if (code !== 0) {
+    const category = /model_not_found|rate_limit_exceeded|authentication_error|invalid_api_key|unknown option|not logged in/i.exec(stderr + stdout)?.[0]
+    throw Error('CLI failed: ' + (httpError(stdout) ?? category ?? signal ?? code))
+  }
+  return stdout
 }
 
-export async function review(request, {cwd=process.cwd(),env=process.env,timeout=600000} = {}) {
+export async function review(request, {cwd=process.cwd(),env=process.env,timeout=600000,reservation} = {}) {
   const keys = ['host','reviewer','difficulty','checks','context','patch','overrides']
+  const modern = object(request) && Object.hasOwn(request,'flow')
+  if (modern) keys.push('flow','digest','original','edited')
   if (!object(request) || Object.keys(request).some(key => !keys.includes(key)))
     throw Error('Invalid review request keys')
   const {host,reviewer='cross',difficulty,context,patch,checks,overrides} = request
   if (!['claude','codex'].includes(host) || !['same','cross'].includes(reviewer) ||
       !nonempty(context) || !nonempty(patch) || !Array.isArray(checks) || !checks.length ||
-      checks.some(c => !nonempty(c?.id) || !nonempty(c.check) || Object.keys(c).length !== 2))
+      checks.some(c => !nonempty(c?.id) || c.id !== c.id.trim() || !nonempty(c.check) || Object.keys(c).length !== 2))
     throw Error('Invalid review request')
   const ids = checks.map(c => c.id)
   if (new Set(ids).size !== ids.length) throw Error('Invalid duplicate check ID')
+  const source = {}
+  if (modern) {
+    const {flow,digest,original,edited} = request
+    validateFlow(flow)
+    if (difficulty !== flow.review || (flow.switched && reviewer !== 'same') ||
+        !nonempty(original) || typeof edited !== 'boolean' ||
+        createHash('sha256').update(patch).digest('hex') !== digest)
+      throw Error('Invalid review routing, source or patch digest')
+    Object.assign(source,{original,edited,round:flow.round,scope:flow.scope})
+  }
   const table = loadSettings(overrides)
   const peer = host === 'codex' ? 'claude' : 'codex'
   const routes = (reviewer === 'cross' ? [peer,host] : [host]).map(company =>
     ({company,requested:select(table,company,'review',difficulty)}))
   const root = execFileSync('git',['rev-parse','--show-toplevel'],{cwd,env,encoding:'utf8'}).trimEnd()
   if (realpathSync(root) !== realpathSync(cwd)) throw Error('Run from the trusted Git repository root')
-  const input = instructions + '\n' + JSON.stringify({checks:checks.map(({id,check}) => ({id,check})),context,patch})
+  const input = instructions + '\n' + JSON.stringify({...source,checks:checks.map(({id,check}) => ({id,check})),context,patch})
   const attempts = []
+  const start = performance.now()
   for (const route of routes) {
     const {company,requested} = route
     attempts.push(route)
     try {
       if (company === 'claude' && env.CLAUDE_CODE_EFFORT_LEVEL && env.CLAUDE_CODE_EFFORT_LEVEL !== requested.effort)
         throw Error('Conflicting CLAUDE_CODE_EFFORT_LEVEL')
-      const stdout = await invoke(company,requested,{cwd,env,input,timeout})
-      const report = decode(company,stdout,ids)
+      const stdout = await invoke(company,requested,{cwd,env,input,timeout,reservation})
+      const {report,corrections,costUSD} = decode(company,stdout,ids,!modern)
       const gaps = report.coverage.filter(c => ['partial','missing'].includes(c.status)).map(c => c.id)
-      return {attempts,report,gaps}
+      // Do not mistake the last provider's fee for the total after a switch.
+      const metrics = modern ? {elapsedMs:Math.round(performance.now()-start),
+        costUSD:attempts.length===1?costUSD:null} : {}
+      return {attempts,report,gaps,corrections,...metrics}
     } catch (error) {
       // Never forward a failed provider's raw errors or prompt to the fallback.
       route.error = error.message
@@ -134,18 +109,28 @@ export async function review(request, {cwd=process.cwd(),env=process.env,timeout
 
 async function reviewToFile(request, path) {
   // Reserve before incurring any CLI usage. Only the resolver needs the full text.
-  const fd = openSync(path,'wx',0o600)
+  const reservation = reserveRun(path)
+  let fd
   let saved = false
   try {
-    const result = await review(request)
+    fd = openSync(path,'wx',0o600)
+    const result = await review(request,{reservation})
     if (!result.report) return result
     writeFileSync(fd, JSON.stringify(result,null,2))
     saved = true
     const {attempts,gaps,report} = result
-    return {attempts,gaps,findings:report.findings.length,questions:report.questions.length}
+    const summary = {attempts,gaps,findings:report.findings.length,questions:report.questions.length}
+    if (request.flow) {
+      summary.risks = report.risks.length
+      summary.assessment = assess(request.host,request.flow,result)
+    }
+    return summary
   } finally {
-    closeSync(fd)
-    if (!saved) rmSync(path,{force:true})
+    if (fd !== undefined) {
+      closeSync(fd)
+      if (!saved && !reservation.pending) rmSync(path,{force:true})
+    }
+    reservation.release()
   }
 }
 
@@ -159,6 +144,7 @@ if (import.meta.main ?? (process.argv[1] && import.meta.filename === realpathSyn
     const path = values['report-file']?.[0]
     const request = JSON.parse(readFileSync(0,'utf8'))
     if (patch !== undefined) request.patch = readFileSync(patch,'utf8')
+    if (request?.flow && path === undefined) throw Error('Workflow requires --report-file')
     const result = path === undefined ? await review(request) : await reviewToFile(request,path)
     console.log(JSON.stringify(result,null,2))
     if (result.report === null) process.exitCode = 2

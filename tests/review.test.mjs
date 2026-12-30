@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto"
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { join, dirname } from 'node:path'
@@ -25,7 +26,7 @@ const reply = JSON.parse(process.env.REPLIES)[provider]
 if (reply === 'exit') process.exit(1)
 if (reply === 'broken') console.log('not json')
 else if (reply === 'error') console.log(JSON.stringify({is_error:true,structured_output:{}}))
-else console.log(JSON.stringify(provider === 'claude' ? {is_error:false,structured_output:reply} : reply))`
+else console.log(JSON.stringify(provider === 'claude' ? {is_error:false,total_cost_usd:0.125,structured_output:reply} : reply))`
 
 function setup(t, replies = {claude:report,codex:report}) {
   const cwd = mkdtempSync(join(tmpdir(),'dev-flow-test-'))
@@ -256,4 +257,70 @@ wait
   await new Promise(resolve=>setTimeout(resolve,600))
   assert.ok(!existsSync(join(cwd,'late')))
   assert.ok(!existsSync(join(cwd,'calls')))
+})
+
+const flow = {route:'simple',difficulty:'low',risk:'low',review:'low',resolve:'low',
+  round:'initial',scope:'full',switched:false,verified:true}
+const modern = {...report,risks:[],questions:[' '],coverage:[
+  {...coverage[1],status:'covered',evidence:'independent verification'},coverage[0]
+]}
+function round(t, response=modern, changes={}) {
+  const {cwd,env}=setup(t,{claude:response,codex:response})
+  const data={...request,difficulty:'low',flow,original:'Respect limits.',edited:false,
+    digest:createHash('sha256').update(request.patch).digest('hex'),...changes}
+  const child=spawnSync(process.execPath,[entry,'--report-file','report.json'],
+    {cwd,env,input:JSON.stringify(data),encoding:'utf8'})
+  const read=name=>JSON.parse(readFileSync(join(cwd,name),'utf8'))
+  return {cwd,env,child,read}
+}
+
+test('normalized coverage reaches the private resolver, only the parent receives candidacy',t=>{
+  const {cwd,env,child,read}=round(t)
+  assert.equal(child.status,0,child.stderr)
+  const summary=JSON.parse(child.stdout)
+  assert.equal(summary.assessment.candidate,true)
+  assert.ok(Number.isFinite(summary.assessment.elapsedMs) && summary.assessment.elapsedMs>0)
+  assert.equal(summary.assessment.costUSD,0.125)
+  const saved=read('report.json')
+  assert.deepEqual(saved.report.coverage.map(row=>row.id),['R1','R2'])
+  assert.deepEqual(saved.corrections.map(item=>item.type).sort(),['emptyQuestions','reordered','trimmed'])
+  assert.ok(!JSON.stringify(saved).includes('candidate'))
+  assert.ok(!child.stdout.includes('independent verification'))
+  const call=read('calls')
+  const sent=JSON.parse(call.stdin.trim().split('\n').at(-1))
+  assert.equal(sent.original,'Respect limits.')
+  assert.equal(sent.edited,false)
+  assert.ok(!Object.hasOwn(sent,'flow'))
+  assert.ok(call.schema.required.includes('risks'))
+  const finish=spawnSync(process.execPath,[join(dirname(entry),'workflow.mjs'),'finish'],
+    {cwd,env:{...env,HOME:join(cwd,'host')},input:JSON.stringify({assessment:summary.assessment,events:['raise']}),encoding:'utf8'})
+  assert.equal(finish.status,0,finish.stderr)
+  assert.equal(JSON.parse(finish.stdout).scope,'full')
+})
+
+test('full high follow-up carries scope and risk evidence without leaking it in summary',t=>{
+  const {child,read}=round(t,{...modern,risks:[{category:'authorization',location:'file:1',reason:'sensitive reason'}]},
+    {difficulty:'high',flow:{...flow,route:'normal',review:'high',resolve:'high',risk:'high',round:'followup'}})
+  assert.equal(child.status,0,child.stderr)
+  const summary=JSON.parse(child.stdout)
+  assert.equal(summary.assessment.candidate,false)
+  assert.equal(summary.risks,1)
+  assert.ok(!child.stdout.includes('sensitive reason'))
+  assert.equal(read('report.json').report.risks[0].reason,'sensitive reason')
+  const call=read('calls')
+  assert.ok(call.args.includes('high'))
+  const sent=JSON.parse(call.stdin.trim().split('\n').at(-1))
+  assert.equal(sent.scope,'full')
+  assert.equal(sent.round,'followup')
+})
+
+test('unsafe inputs stop before sharing and modern results must include risk assessment',t=>{
+  for (const changes of [{patch:'tampered'},{original:''},{edited:undefined},{difficulty:'high'},
+      {flow:{...flow,verified:false}},{flow:{...flow,risk:'high'}}]) {
+    const {child,cwd}=round(t,modern,changes)
+    assert.equal(child.status,1)
+    assert.throws(()=>statSync(join(cwd,'calls')),{code:'ENOENT'})
+  }
+  const {child}=round(t,report)
+  assert.equal(child.status,2)
 })

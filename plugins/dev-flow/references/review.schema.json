@@ -62,12 +62,36 @@
       "items": {
         "type": "string"
       }
+    },
+    "risks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "location": {
+            "type": "string"
+          },
+          "category": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "location",
+          "category",
+          "reason"
+        ],
+        "additionalProperties": false
+      }
     }
   },
   "required": [
     "coverage",
     "findings",
-    "questions"
+    "questions",
+    "risks"
   ],
   "additionalProperties": false
 }

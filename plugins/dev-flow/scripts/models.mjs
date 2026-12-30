@@ -3,11 +3,11 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 
 const defaults = JSON.parse(readFileSync(new URL('../config/models.json', import.meta.url)))
-const models = {
+export const models = {
   codex: ['gpt-5.6-luna','gpt-6.1-sol','gpt-6.2-sol','gpt-6.3-astra'],
   claude: ['claude-sonnet-5-6','claude-opus-5-6']
 }
-const efforts = ['low','medium','high','xhigh']
+export const efforts = ['low','medium','high','xhigh']
 
 function apply(target, patch, company) {
   if (!patch || typeof patch !== 'object' || Array.isArray(patch))
